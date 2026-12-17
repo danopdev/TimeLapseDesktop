@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <iomanip>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -99,14 +100,28 @@ std::string options_signature(
     const timelapse::Options& options,
     unsigned int mask_revision) {
     std::ostringstream result;
+    result << std::setprecision(17);
     for (const auto& path : source.paths) {
         result << path.string() << '\n';
     }
     result << options.speed << ':' << static_cast<int>(options.effect) << ':'
            << options.effect_size << ':' << options.fps << ':' << options.duration_seconds << ':'
+           << options.skip_start_seconds << ':' << options.skip_end_seconds << ':'
            << options.orientation << ':' << options.align << ':' << options.crop << ':'
            << options.encode_4k << ':' << options.h265 << ':' << options.jpeg_quality << ':'
            << mask_revision;
+    return result.str();
+}
+
+std::string format_time(double seconds) {
+    const auto total = static_cast<long long>(std::max(0.0, seconds));
+    std::ostringstream result;
+    if (total >= 3600) {
+        result << total / 3600 << ':' << std::setfill('0') << std::setw(2) << (total / 60) % 60;
+    } else {
+        result << total / 60;
+    }
+    result << ':' << std::setfill('0') << std::setw(2) << total % 60;
     return result.str();
 }
 
@@ -486,6 +501,7 @@ public:
           source_info_("No media loaded"),
           image_(),
           playback_(Gtk::ORIENTATION_HORIZONTAL, 10),
+          timeline_row_(Gtk::ORIENTATION_HORIZONTAL, 8),
           footer_(Gtk::ORIENTATION_HORIZONTAL, 10),
           progress_(),
           cancel_button_("Cancel"),
@@ -608,6 +624,12 @@ private:
         playback_.pack_start(play_generated_button_, Gtk::PACK_SHRINK);
         playback_.pack_start(stop_button_, Gtk::PACK_SHRINK);
         preview_panel_.pack_start(playback_, Gtk::PACK_SHRINK);
+        timeline_.set_hexpand(true);
+        timeline_.set_tooltip_text("Playback position");
+        timeline_row_.pack_start(timeline_, Gtk::PACK_EXPAND_WIDGET);
+        timeline_row_.pack_start(timeline_time_, Gtk::PACK_SHRINK);
+        preview_panel_.pack_start(timeline_row_, Gtk::PACK_SHRINK);
+        set_timeline(0.0, 0.0);
         paned_.pack2(preview_panel_, true, false);
 
         status_.set_text("Ready");
@@ -658,6 +680,16 @@ private:
         controls_.pack_start(input_status_, Gtk::PACK_SHRINK);
         add_separator();
         add_section("PROCESSING");
+
+        for (auto* skip : {&skip_start_, &skip_end_}) {
+            skip->set_range(0.0, 1000000.0);
+            skip->set_increments(0.1, 1.0);
+            skip->set_digits(1);
+            skip->set_numeric(true);
+            skip->signal_value_changed().connect(sigc::mem_fun(*this, &TimeLapseWindow::update_controls));
+        }
+        add_labeled("Skip at start (seconds)", skip_start_);
+        add_labeled("Skip at end (seconds)", skip_end_);
 
         speed_scale_.set_range(1.0, 20.0);
         speed_scale_.set_increments(1.0, 1.0);
@@ -731,6 +763,8 @@ private:
         result.effect_size = static_cast<int>(effect_scale_.get_value());
         result.fps = std::stoi(fps_combo_.get_active_text());
         result.duration_seconds = std::max(0, duration_combo_.get_active_row_number());
+        result.skip_start_seconds = skip_start_.get_value();
+        result.skip_end_seconds = skip_end_.get_value();
         result.orientation = orientation_combo_.get_active_row_number();
         result.align = align_switch_.get_active();
         result.crop = settings_.crop;
@@ -754,6 +788,8 @@ private:
         effect_scale_.set_sensitive(loaded && !busy && has_effect_size);
         fps_combo_.set_sensitive(loaded && !busy);
         duration_combo_.set_sensitive(loaded && !busy);
+        skip_start_.set_sensitive(loaded && source_->is_video && !busy);
+        skip_end_.set_sensitive(loaded && source_->is_video && !busy);
         orientation_combo_.set_sensitive(loaded && !busy);
         align_switch_.set_sensitive(loaded && !busy);
         mask_button_->set_sensitive(loaded && !busy && align_switch_.get_active());
@@ -852,6 +888,9 @@ private:
                     ++mask_revision_;
                     generated_path_.clear();
                     generated_signature_.clear();
+                    skip_start_.set_value(0.0);
+                    skip_end_.set_value(0.0);
+                    set_timeline(0.0, 0.0);
                     int fps_index = 0;
                     for (int index = 0; index < static_cast<int>(kFpsValues.size()); ++index) {
                         if (kFpsValues[static_cast<size_t>(index)] <= source_->fps) {
@@ -1102,6 +1141,17 @@ private:
         }
     }
 
+    void set_timeline(double position, double duration) {
+        if (std::isfinite(duration) && duration > 0.0) {
+            position = std::clamp(position, 0.0, duration);
+            timeline_.set_fraction(position / duration);
+            timeline_time_.set_text(format_time(position) + " / " + format_time(duration));
+        } else {
+            timeline_.set_fraction(0.0);
+            timeline_time_.set_text(format_time(position) + " / --:--");
+        }
+    }
+
     void start_player(const std::filesystem::path& path) {
         stop_player();
         playback_cancelled_.store(false);
@@ -1133,6 +1183,14 @@ private:
                 if (!std::isfinite(fps) || fps <= 0.0) {
                     fps = 30.0;
                 }
+                const double frame_count = capture.get(cv::CAP_PROP_FRAME_COUNT);
+                const double duration = std::isfinite(frame_count) && frame_count > 0.0
+                    ? frame_count / fps : 0.0;
+                post([this, playback_id, duration] {
+                    if (playing_ && playback_generation_ == playback_id) {
+                        set_timeline(0.0, duration);
+                    }
+                });
                 const int display_step = std::max(1, static_cast<int>(std::ceil(fps / 60.0)));
                 const auto frame_delay = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                     std::chrono::duration<double>(1.0 / fps));
@@ -1143,6 +1201,7 @@ private:
                     if (!capture.read(frame) || frame.empty()) {
                         break;
                     }
+                    const double position = frame_index / fps;
                     if (frame_index++ % display_step == 0) {
                         cv::Mat preview_frame;
                         const double scale = std::min(
@@ -1161,9 +1220,10 @@ private:
                         } else {
                             preview_frame = frame;
                         }
-                        post([this, playback_id, frame = std::move(preview_frame)] {
+                        post([this, playback_id, position, duration, frame = std::move(preview_frame)] {
                             if (playing_ && playback_generation_ == playback_id) {
                                 image_.set(pixbuf_from_mat(frame));
+                                set_timeline(position, duration);
                             }
                         });
                     }
@@ -1178,9 +1238,10 @@ private:
                 }
                 capture.release();
                 if (!playback_cancelled_.load()) {
-                    post([this, playback_id] {
+                    post([this, playback_id, duration, position = frame_index / fps] {
                         if (playback_generation_ == playback_id) {
                             playing_ = false;
+                            set_timeline(duration > 0.0 ? duration : position, duration);
                             if (static_preview_) {
                                 image_.set(static_preview_);
                             }
@@ -1193,6 +1254,7 @@ private:
                 post([this, playback_id, message = std::string(error.what())] {
                     if (playback_generation_ == playback_id) {
                         playing_ = false;
+                        set_timeline(0.0, 0.0);
                         if (static_preview_) {
                             image_.set(static_preview_);
                         }
@@ -1214,6 +1276,7 @@ private:
         }
         const bool was_playing = playing_;
         playing_ = false;
+        set_timeline(0.0, 0.0);
         if (static_preview_) {
             image_.set(static_preview_);
         }
@@ -1244,11 +1307,16 @@ private:
     Gtk::Button play_original_button_;
     Gtk::Button play_generated_button_;
     Gtk::Button stop_button_;
+    Gtk::Box timeline_row_;
+    Gtk::ProgressBar timeline_;
+    Gtk::Label timeline_time_;
     Gtk::Box footer_;
     Gtk::Label status_;
     Gtk::ProgressBar progress_;
     Gtk::Button cancel_button_;
     Gtk::Switch align_switch_;
+    Gtk::SpinButton skip_start_;
+    Gtk::SpinButton skip_end_;
     Gtk::Scale speed_scale_;
     Gtk::Label speed_value_;
     Gtk::ComboBoxText effect_combo_;

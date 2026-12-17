@@ -33,6 +33,7 @@ struct Source {
     int width = 0;
     int height = 0;
     int fps = 30;
+    double video_fps = 30.0;
     int frame_count = 0;
     std::string name;
 };
@@ -43,6 +44,8 @@ struct Options {
     int effect_size = 2;
     int fps = 30;
     int duration_seconds = 0;
+    double skip_start_seconds = 0.0;
+    double skip_end_seconds = 0.0;
     int orientation = 0;
     bool align = false;
     bool crop = true;

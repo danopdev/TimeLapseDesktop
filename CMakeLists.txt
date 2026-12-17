@@ -14,4 +14,13 @@ target_include_directories(timelapse PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(timelapse PRIVATE ${OpenCV_LIBS} PkgConfig::GTKMM)
 target_compile_options(timelapse PRIVATE -Wall -Wextra -Wpedantic)
 
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(processor_test tests/processor_test.cpp src/processor.cpp)
+    target_include_directories(processor_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(processor_test PRIVATE ${OpenCV_LIBS})
+    target_compile_options(processor_test PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME processor_trim COMMAND processor_test)
+endif()
+
 install(TARGETS timelapse RUNTIME DESTINATION bin)

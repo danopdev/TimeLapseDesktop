@@ -181,13 +181,35 @@ void process_source(
     const CancelCheck& is_cancelled,
     const ProgressCallback& report_progress,
     const std::function<void(const cv::Mat&)>& consume) {
+    int start_frame = 0;
+    int end_frame = source.frame_count;
+    if (source.is_video) {
+        const double fps = source.video_fps;
+        const double start = options.skip_start_seconds;
+        const double end = options.skip_end_seconds;
+        if (!std::isfinite(fps) || fps <= 0.0 || !std::isfinite(start) ||
+            !std::isfinite(end) || start < 0.0 || end < 0.0 ||
+            start + end >= source.frame_count / fps) {
+            throw std::runtime_error("Start and end skips must leave at least one video frame.");
+        }
+        start_frame = static_cast<int>(std::ceil(start * fps));
+        end_frame -= static_cast<int>(std::ceil(end * fps));
+        if (start_frame >= end_frame) {
+            throw std::runtime_error("Start and end skips must leave at least one video frame.");
+        }
+    }
     cv::VideoCapture capture;
     if (source.is_video && !capture.open(source.paths.front().string())) {
         throw std::runtime_error("Could not open video: " + source.paths.front().filename().string());
     }
-    int max_frames = source.frame_count;
+    if (start_frame > 0 && !capture.set(cv::CAP_PROP_POS_FRAMES, start_frame)) {
+        throw std::runtime_error("Could not seek to the selected start of the video.");
+    }
+    int max_frames = end_frame - start_frame;
     if (options.duration_seconds > 0) {
-        max_frames = std::min(max_frames, options.duration_seconds * source.fps);
+        max_frames = static_cast<int>(std::min(
+            static_cast<long long>(max_frames),
+            static_cast<long long>(options.duration_seconds) * source.fps));
     }
     std::vector<cv::Mat> window;
     cv::Mat rolling_state;
@@ -203,7 +225,7 @@ void process_source(
                 break;
             }
         } else {
-            frame = read_image(source.paths.at(static_cast<size_t>(index)));
+            frame = read_image(source.paths.at(static_cast<size_t>(start_frame + index)));
             if (frame.size() != cv::Size(source.width, source.height)) {
                 cv::resize(frame, frame, cv::Size(source.width, source.height));
             }
@@ -277,7 +299,11 @@ Source open_source(const std::vector<std::filesystem::path>& input_paths) {
         }
         source.width = cvRound(capture.get(cv::CAP_PROP_FRAME_WIDTH));
         source.height = cvRound(capture.get(cv::CAP_PROP_FRAME_HEIGHT));
-        source.fps = std::max(1, cvRound(capture.get(cv::CAP_PROP_FPS)));
+        source.video_fps = capture.get(cv::CAP_PROP_FPS);
+        if (!std::isfinite(source.video_fps) || source.video_fps <= 0.0) {
+            throw std::runtime_error("Could not read valid video frame rate.");
+        }
+        source.fps = std::max(1, cvRound(source.video_fps));
         source.frame_count = cvRound(capture.get(cv::CAP_PROP_FRAME_COUNT));
         capture.release();
         if (source.width <= 0 || source.height <= 0 || source.frame_count <= 0) {
