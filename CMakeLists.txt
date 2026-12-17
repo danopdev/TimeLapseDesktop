@@ -21,6 +21,7 @@ if(BUILD_TESTING)
     target_link_libraries(processor_test PRIVATE ${OpenCV_LIBS})
     target_compile_options(processor_test PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME processor_trim COMMAND processor_test)
+    add_test(NAME cli_help COMMAND timelapse --help)
 endif()
 
 install(TARGETS timelapse RUNTIME DESTINATION bin)

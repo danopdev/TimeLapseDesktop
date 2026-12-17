@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <chrono>
 #include <cstdint>
@@ -9,6 +10,7 @@
 #include <fstream>
 #include <functional>
 #include <iomanip>
+#include <iostream>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -27,6 +29,257 @@
 namespace {
 
 const std::vector<int> kFpsValues = {5, 10, 15, 20, 25, 30, 60, 120, 240};
+
+struct CommandLineOptions {
+    std::filesystem::path input;
+    std::optional<std::filesystem::path> output;
+    timelapse::Effect effect = timelapse::Effect::None;
+    int effect_size = 2;
+    int speed = 1;
+    double skip_start_seconds = 0.0;
+    double skip_end_seconds = 0.0;
+    bool force = false;
+};
+
+std::string command_line_usage(const char* executable) {
+    std::ostringstream result;
+    result << "Usage: " << executable << " --input FILE [options]\n"
+           << "Generate a time-lapse video without opening the GUI.\n\n"
+           << "Options:\n"
+           << "  -i, --input FILE          Input video or image folder (required)\n"
+           << "  -o, --output FILE         Output video path (default: current folder)\n"
+           << "  --filter NAME             Filter (default: none)\n"
+           << "  --filter-param N          Filter size, 2-20 (default: 2)\n"
+           << "  --speed N                 Process every Nth source frame, 1-20 (default: 1)\n"
+           << "  --trim-start SECONDS      Skip this many seconds at the start (default: 0)\n"
+           << "  --trim-end SECONDS        Skip this many seconds at the end (default: 0)\n"
+           << "  -f, --force               Overwrite an existing --output without asking\n"
+           << "  -h, --help                Show this help\n\n"
+           << "Filters: none, average, endless-average, average-weighted-for-last,\n"
+           << "endless-average-weighted-for-last, average-weighted-for-light,\n"
+           << "endless-average-weighted-for-light, lightest-pixels,\n"
+           << "endless-lightest-pixels, add, endless-add, hdr, transition,\n"
+           << "darkest-pixels, endless-darkest-pixels\n";
+    return result.str();
+}
+
+std::string normalize_filter_name(const std::string& value) {
+    std::string result;
+    bool separator = true;
+    for (const unsigned char character : value) {
+        if (std::isalnum(character)) {
+            result += static_cast<char>(std::tolower(character));
+            separator = false;
+        } else if (!separator) {
+            result += '-';
+            separator = true;
+        }
+    }
+    if (!result.empty() && result.back() == '-') {
+        result.pop_back();
+    }
+    return result;
+}
+
+timelapse::Effect parse_filter(const std::string& name) {
+    const auto normalized = normalize_filter_name(name);
+    for (int index = 0; index < 15; ++index) {
+        const auto effect = timelapse::effect_from_index(index);
+        if (normalize_filter_name(timelapse::effect_name(effect)) == normalized) {
+            return effect;
+        }
+    }
+    throw std::invalid_argument("Unknown filter '" + name + "'. Use --help to list filters.");
+}
+
+int parse_integer(const std::string& value, const std::string& option, int minimum, int maximum) {
+    size_t parsed = 0;
+    int result = 0;
+    try {
+        result = std::stoi(value, &parsed);
+    } catch (const std::exception&) {
+        throw std::invalid_argument(option + " must be an integer.");
+    }
+    if (parsed != value.size() || result < minimum || result > maximum) {
+        throw std::invalid_argument(
+            option + " must be between " + std::to_string(minimum) + " and " +
+            std::to_string(maximum) + ".");
+    }
+    return result;
+}
+
+double parse_seconds(const std::string& value, const std::string& option) {
+    size_t parsed = 0;
+    double result = 0.0;
+    try {
+        result = std::stod(value, &parsed);
+    } catch (const std::exception&) {
+        throw std::invalid_argument(option + " must be a non-negative number of seconds.");
+    }
+    if (parsed != value.size() || !std::isfinite(result) || result < 0.0) {
+        throw std::invalid_argument(option + " must be a non-negative number of seconds.");
+    }
+    return result;
+}
+
+CommandLineOptions parse_command_line(int argc, char* argv[]) {
+    CommandLineOptions options;
+    bool has_input = false;
+    for (int index = 1; index < argc; ++index) {
+        const std::string argument = argv[index];
+        if (argument == "--force" || argument == "-f") {
+            options.force = true;
+            continue;
+        }
+        const bool takes_value = argument == "--input" || argument == "-i" ||
+            argument == "--output" || argument == "-o" || argument == "--filter" ||
+            argument == "--filter-param" || argument == "--speed" ||
+            argument == "--trim-start" || argument == "--trim-end";
+        if (!takes_value) {
+            throw std::invalid_argument("Unknown option '" + argument + "'. Use --help.");
+        }
+        if (index + 1 >= argc) {
+            throw std::invalid_argument("Missing value for " + argument + ".");
+        }
+        const std::string value = argv[++index];
+        if (argument == "--input" || argument == "-i") {
+            options.input = value;
+            has_input = true;
+        } else if (argument == "--output" || argument == "-o") {
+            options.output = value;
+        } else if (argument == "--filter") {
+            options.effect = parse_filter(value);
+        } else if (argument == "--filter-param") {
+            options.effect_size = parse_integer(value, argument, 2, 20);
+        } else if (argument == "--speed") {
+            options.speed = parse_integer(value, argument, 1, 20);
+        } else if (argument == "--trim-start") {
+            options.skip_start_seconds = parse_seconds(value, argument);
+        } else if (argument == "--trim-end") {
+            options.skip_end_seconds = parse_seconds(value, argument);
+        }
+    }
+    if (!has_input || options.input.empty()) {
+        throw std::invalid_argument("An input file or folder is required. Use --input FILE.");
+    }
+    return options;
+}
+
+std::string format_parameter(double value) {
+    std::ostringstream result;
+    result << std::setprecision(6) << std::defaultfloat << value;
+    return result.str();
+}
+
+std::filesystem::path default_cli_output(
+    const timelapse::Source& source,
+    const CommandLineOptions& command) {
+    std::string stem = source.name + "_filter-" +
+        normalize_filter_name(timelapse::effect_name(command.effect)) +
+        "_param-" + std::to_string(command.effect_size) +
+        "_speed-" + std::to_string(command.speed) +
+        "_trim-start-" + format_parameter(command.skip_start_seconds) +
+        "s_trim-end-" + format_parameter(command.skip_end_seconds) + "s";
+    for (uint64_t counter = 1;; ++counter) {
+        const auto candidate = std::filesystem::current_path() /
+            (stem + "_" + std::to_string(counter) + ".mp4");
+        if (!std::filesystem::exists(candidate)) {
+            return candidate;
+        }
+    }
+}
+
+std::filesystem::path temporary_output_path(const std::filesystem::path& output) {
+    const auto parent = output.parent_path();
+    const std::string stem = "." + output.stem().string() +
+        ".working-" + std::to_string(getpid());
+    for (uint64_t counter = 0;; ++counter) {
+        const auto candidate = parent /
+            (stem + "-" + std::to_string(counter) + output.extension().string());
+        if (!std::filesystem::exists(candidate)) {
+            return candidate;
+        }
+    }
+}
+
+bool confirm_overwrite(const std::filesystem::path& output, bool force) {
+    if (!std::filesystem::exists(output)) {
+        return true;
+    }
+    if (!std::filesystem::is_regular_file(output)) {
+        throw std::runtime_error("Output exists and is not a regular file: " + output.string());
+    }
+    if (force) {
+        return true;
+    }
+    if (!isatty(STDIN_FILENO)) {
+        throw std::runtime_error(
+            "Output already exists. Re-run with --force to overwrite it: " + output.string());
+    }
+    std::cout << "Output exists: " << output << "\nOverwrite? [y/N] " << std::flush;
+    std::string response;
+    std::getline(std::cin, response);
+    std::transform(response.begin(), response.end(), response.begin(), [](unsigned char ch) {
+        return static_cast<char>(std::tolower(ch));
+    });
+    return response == "y" || response == "yes";
+}
+
+int run_command_line(int argc, char* argv[]) {
+    for (int index = 1; index < argc; ++index) {
+        if (std::string(argv[index]) == "--help" || std::string(argv[index]) == "-h") {
+            std::cout << command_line_usage(argv[0]);
+            return 0;
+        }
+    }
+    try {
+        const auto command = parse_command_line(argc, argv);
+        const auto source = timelapse::open_source({command.input});
+        timelapse::Options options;
+        options.effect = command.effect;
+        options.effect_size = command.effect_size;
+        options.speed = command.speed;
+        options.skip_start_seconds = command.skip_start_seconds;
+        options.skip_end_seconds = command.skip_end_seconds;
+        auto output = command.output ? *command.output : default_cli_output(source, command);
+        if (output.extension().empty()) {
+            output += ".mp4";
+        }
+        if (!confirm_overwrite(output, command.force)) {
+            std::cerr << "Cancelled; output was not generated.\n";
+            return 1;
+        }
+
+        const auto temporary = temporary_output_path(output);
+        try {
+            timelapse::generate_video(
+                source,
+                options,
+                temporary,
+                {},
+                [](int current, int total) {
+                    std::cerr << "\rProcessing " << current << " / " << total << " frames"
+                              << std::flush;
+                });
+            std::cerr << '\n';
+            std::filesystem::rename(temporary, output);
+        } catch (...) {
+            std::cerr << '\n';
+            std::error_code cleanup_error;
+            std::filesystem::remove(temporary, cleanup_error);
+            if (cleanup_error) {
+                std::cerr << "Could not remove temporary output " << temporary << ": "
+                          << cleanup_error.message() << '\n';
+            }
+            throw;
+        }
+        std::cout << "Saved video: " << output << '\n';
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "Error: " << error.what() << '\n';
+        return 2;
+    }
+}
 
 struct AppSettings {
     bool h265 = true;
@@ -1353,6 +1606,9 @@ private:
 }  // namespace
 
 int main(int argc, char* argv[]) {
+    if (argc > 1) {
+        return run_command_line(argc, argv);
+    }
     auto application = Gtk::Application::create(
         argc, argv, "com.dan.timelapse.desktop", Gio::APPLICATION_FLAGS_NONE);
     TimeLapseWindow window;

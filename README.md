@@ -37,4 +37,22 @@ Use **Open video** to choose a video. The menu provides multiple-photo and image
 
 The timeline below the player shows the position and duration of the original or generated video. For video sources, **Skip at start** and **Skip at end** exclude seconds from the source before processing; both default to zero. The skips apply to video and photo export, and must leave at least one frame. The Duration setting limits the remaining input starting after the initial skip.
 
+### Command-line mode
+
+Pass options to run video generation without opening the GUI:
+
+```sh
+./build/release/timelapse \
+  --input input.mp4 \
+  --filter average \
+  --filter-param 5 \
+  --speed 2 \
+  --trim-start 3.5 \
+  --trim-end 2
+```
+
+`--input` accepts a video or image folder. Filters are `none`, `average`, `endless-average`, `average-weighted-for-last`, `endless-average-weighted-for-last`, `average-weighted-for-light`, `endless-average-weighted-for-light`, `lightest-pixels`, `endless-lightest-pixels`, `add`, `endless-add`, `hdr`, `transition`, `darkest-pixels`, and `endless-darkest-pixels`. Filter size and speed must be from 2-20 and 1-20 respectively; trim values are non-negative seconds.
+
+Use `--output FILE` to choose the output path. Without it, the video is written to the current directory with the source name and processing parameters in its filename; a counter is added to avoid existing files. If an explicit output already exists, the command asks before replacing it; `--force` skips the prompt and overwrites. Use `--help` to see all options.
+
 In the alignment mask editor, red areas are included for alignment: left-drag to add and right-drag to erase. Adjust the brush size with the slider; its size is measured in screen pixels and stays the same when zooming. **Clear all** removes the custom mask and uses the full frame; **Set all** selects the entire image. Use the zoom controls or scrollbars to inspect details.
