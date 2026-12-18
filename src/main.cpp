@@ -963,10 +963,13 @@ private:
         auto* align_label = Gtk::manage(new Gtk::Label("Align frames"));
         align_label->set_xalign(0.0F);
         align_row->pack_start(*align_label, Gtk::PACK_EXPAND_WIDGET);
-        controls_.pack_start(*align_row, Gtk::PACK_SHRINK);
-        mask_button_ = Gtk::manage(new Gtk::Button("Edit mask"));
+        mask_button_ = Gtk::manage(new Gtk::Button());
+        mask_button_->set_image_from_icon_name("document-edit-symbolic", Gtk::ICON_SIZE_BUTTON);
+        mask_button_->set_always_show_image(true);
+        mask_button_->set_tooltip_text("Edit alignment mask");
         mask_button_->signal_clicked().connect(sigc::mem_fun(*this, &TimeLapseWindow::edit_mask));
-        controls_.pack_start(*mask_button_, Gtk::PACK_SHRINK);
+        align_row->pack_end(*mask_button_, Gtk::PACK_SHRINK);
+        controls_.pack_start(*align_row, Gtk::PACK_SHRINK);
 
         for (int index = 0; index < 15; ++index) {
             effect_combo_.append(timelapse::effect_name(timelapse::effect_from_index(index)));
